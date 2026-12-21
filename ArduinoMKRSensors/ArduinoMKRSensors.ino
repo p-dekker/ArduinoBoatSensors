@@ -20,7 +20,12 @@
 #include <N2kMessages.h>
 
 // List here messages your device will transmit.
-const unsigned long TransmitMessages[] PROGMEM = { 130316L, 130311L, 130314L, 127508L, 0 };
+const unsigned long TransmitMessages[] PROGMEM = { 130316L, 130311L, 130314L, 127508L, 127506L, 0 };
+
+// Victron BLE battery monitor on/off. false = not started and none of its
+// messages (127508 house/engine, 127506) are scheduled; the code is still
+// compiled.
+const bool VictronEnabled = true;
 
 // Define schedulers for messages. Define schedulers here disabled. Schedulers will be enabled
 // on OnN2kOpen so they will be synchronized with system.
@@ -32,7 +37,9 @@ tN2kSyncScheduler TemperatureScheduler(false, 2000, 500);
 tN2kSyncScheduler EnvironmentalScheduler(false, 500, 510);
 tN2kSyncScheduler PressureScheduler(false, 2000, 520);
 tN2kSyncScheduler OutsideTemperatureScheduler(false, 2000, 530);
-tN2kSyncScheduler BatteryVoltageScheduler(false, 1500, 540);  // 1500 ms: PGN 127508 default
+tN2kSyncScheduler BatteryVoltageScheduler(false, 1500, 540);  // 127508 house battery, 1500 ms default
+tN2kSyncScheduler EngineBatteryScheduler(false, 1500, 550);   // 127508 engine battery
+tN2kSyncScheduler BatteryDetailScheduler(false, 1500, 560);   // 127506 house SOC / time remaining
 
 // *****************************************************************************
 // Call back for NMEA2000 open. This will be called, when library starts bus communication.
@@ -43,7 +50,11 @@ void OnN2kOpen() {
   EnvironmentalScheduler.UpdateNextTime();
   PressureScheduler.UpdateNextTime();
   OutsideTemperatureScheduler.UpdateNextTime();
-  // BatteryVoltageScheduler.UpdateNextTime();
+  if (VictronEnabled) {
+    BatteryVoltageScheduler.UpdateNextTime();
+    EngineBatteryScheduler.UpdateNextTime();
+    BatteryDetailScheduler.UpdateNextTime();
+  }
 }
 
 // SID bookkeeping is NMEA 2000-specific (not part of the Sensor interface,
@@ -98,8 +109,8 @@ SidTracker OutsideSid;
 // (Settings > Product info > Instant readout via Bluetooth > Encryption
 // key) before relying on this. See libraries/VictronBleSensor's
 // ReadSensor example for a discovery walkthrough.
-const char *VictronMac = "aabbccddeeff";
-const char *VictronHexKey = "000102030405060708090a0b0c0d0e0f";
+const char *VictronMac = "d85c7b35505e";
+const char *VictronHexKey = "c362b125bbebb3e9f50b4fbb29a9482a";
 VictronBleSensor victronBattery(VictronMac, VictronHexKey, "SmartShunt");
 
 SidTracker VictronSid;
@@ -107,8 +118,9 @@ SidTracker VictronSid;
 // All sensors driven generically from setup()/loop() below. Add a new
 // sensor by making it `: public Sensor` and adding it to this array - no
 // other change to setup()/loop() needed.
-Sensor *Sensors[] = { &bmp, &outsideTemp};
-const uint8_t SensorCount = sizeof(Sensors) / sizeof(Sensors[0]);
+// victronBattery must stay last: SensorCount drops it when VictronEnabled is false.
+Sensor *Sensors[] = { &bmp, &outsideTemp, &victronBattery };
+const uint8_t SensorCount = sizeof(Sensors) / sizeof(Sensors[0]) - (VictronEnabled ? 0 : 1);
 
 // ********************** Status LED **************************
 // Heartbeat while running normally: 1 s on, 1 s off. Non-blocking (millis()
@@ -192,24 +204,33 @@ void loop() {
   }
   BmpSid.update(bmp);
   OutsideSid.update(outsideTemp);
-  // VictronSid.update(victronBattery);
+  VictronSid.update(victronBattery);
   SendN2kMessages();  //send it NMEA bus various message on different schedule.
   NMEA2000.ParseMessages();
 }
 
 
 
+// Sensor getters return NAN when a value is stale or not reported; NMEA 2000
+// needs N2kDoubleNA for that (the library would encode NAN as "out of range"),
+// so listeners can tell "unknown" from "actually zero".
+double n2kOrNA(double v) { return isnan(v) ? N2kDoubleNA : v; }
+
 // *****************************************************************************
 void SendN2kMessages() {
 
   tN2kMsg N2kMsg;
 
-  // Send N2kDoubleNA rather than a stale value when the sensor state is not
-  // fresh, so listeners can tell "unknown" from "actually zero".
-  const double cabinTemp = bmp.isValid() ? bmp.temperature() : N2kDoubleNA;
-  const double pressure = bmp.isValid() ? bmp.pressure() : N2kDoubleNA;
-  const double outsideTempK = outsideTemp.isValid() ? outsideTemp.temperature() : N2kDoubleNA;
-  const double batteryVoltage = victronBattery.isValid() ? victronBattery.batteryVoltage() : N2kDoubleNA;
+  const double cabinTemp = n2kOrNA(bmp.temperature());
+  const double pressure = n2kOrNA(bmp.pressure());
+  const double outsideTempK = n2kOrNA(outsideTemp.temperature());
+
+  const double houseVoltage = n2kOrNA(victronBattery.batteryVoltage());
+  const double houseCurrent = n2kOrNA(victronBattery.batteryCurrent());
+  const double engineVoltage = n2kOrNA(victronBattery.auxVoltage());
+  const double timeRemainingS = n2kOrNA(victronBattery.timeRemainingSeconds());
+  const double soc = victronBattery.stateOfCharge();
+  const uint8_t socPct = isnan(soc) ? N2kUInt8NA : (uint8_t)lround(soc);  // 127506 carries whole %
 
   if (TemperatureScheduler.IsTime()) {
     TemperatureScheduler.UpdateNextTime();
@@ -238,9 +259,27 @@ void SendN2kMessages() {
 
   if (BatteryVoltageScheduler.IsTime()) {
     BatteryVoltageScheduler.UpdateNextTime();
-    // Battery instance 0 - a separate instance namespace from the N2kts_*
+    // Battery instance 0 = house - a separate instance namespace from the N2kts_*
     // temperature source instances used above, so it doesn't collide with them.
-    SetN2kDCBatStatus(N2kMsg, 0, batteryVoltage, N2kDoubleNA, N2kDoubleNA, VictronSid.sid());
+    // Temperature N/A: the SmartShunt's aux input measures the engine battery.
+    SetN2kDCBatStatus(N2kMsg, 0, houseVoltage, houseCurrent, N2kDoubleNA, VictronSid.sid());
+    NMEA2000.SendMsg(N2kMsg);
+  }
+
+  if (EngineBatteryScheduler.IsTime()) {
+    EngineBatteryScheduler.UpdateNextTime();
+    // Battery instance 1 = engine (starter), from the SmartShunt's aux input.
+    // Only voltage: the shunt measures house current, not engine current.
+    SetN2kDCBatStatus(N2kMsg, 1, engineVoltage, N2kDoubleNA, N2kDoubleNA, VictronSid.sid());
+    NMEA2000.SendMsg(N2kMsg);
+  }
+
+  if (BatteryDetailScheduler.IsTime()) {
+    BatteryDetailScheduler.UpdateNextTime();
+    // DC instance 0 = house, matching the 127508 instance so displays pair them.
+    // Health, ripple and capacity N/A: the SmartShunt doesn't report them.
+    SetN2kDCStatus(N2kMsg, VictronSid.sid(), 0, N2kDCt_Battery, socPct, N2kUInt8NA,
+                   timeRemainingS, N2kDoubleNA, N2kDoubleNA);
     NMEA2000.SendMsg(N2kMsg);
   }
 }

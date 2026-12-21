@@ -1,6 +1,6 @@
 // VictronBleSensor.h - self-updating wrapper around a single Victron BLE
-// battery monitor (e.g. a SmartShunt), keeping battery voltage as internal
-// state.
+// battery monitor (e.g. a SmartShunt), keeping its latest reading as
+// internal state.
 //
 // Usage:
 //
@@ -17,7 +17,11 @@
 //   void loop() {
 //     sensor.loop();
 //     if (sensor.isValid()) {
-//       double v = sensor.batteryVoltage();  // Volts
+//       double v   = sensor.batteryVoltage();        // Volts, main (house) battery
+//       double a   = sensor.batteryCurrent();        // Amps, + charging / - discharging
+//       double aux = sensor.auxVoltage();            // Volts, starter battery on the aux input
+//       double soc = sensor.stateOfCharge();         // percent
+//       double ttg = sensor.timeRemainingSeconds();  // seconds
 //     }
 //   }
 //
@@ -26,6 +30,14 @@
 // BLE advertisement arrives (a SmartShunt broadcasts roughly once a second),
 // so isValid() stays false until the first one shows up after setup() -
 // there is nothing to force or block on to prime it early.
+//
+// Each value is range-checked on arrival, independently: VictronBLE passes
+// Victron's "not available" raw codes through as plain numbers (e.g. a
+// voltage of 327.67 V, SOC of 102.3 %, 65535 min to go), so a value outside
+// its plausible range is stored as NAN instead. isValid() only says that an
+// advertisement arrived recently; a getter can still return NAN for a field
+// the device did not report (e.g. auxVoltage() when the aux input is set to
+// midpoint or temperature rather than starter battery).
 //
 // Only one VictronBleSensor may exist at a time: VictronBLE's callback is a
 // plain function pointer with no user-data argument, so this class routes
@@ -59,17 +71,41 @@ class VictronBleSensor : public Sensor {
      VictronBLE's scan/advertisement handling. */
   void loop() override;
 
+  /* Store one decoded battery-monitor reading, range-checking each field.
+     Normally called from the BLE callback; public so the range checks can be
+     exercised without a real device. */
+  void update(const VictronBatteryData& data);
+
   /* True if a reading arrived within the stale timeout. */
   bool isValid() const;
 
-  /* Volts. NAN when !isValid(). */
+  /* Main (house) battery voltage, Volts. NAN when !isValid() or not reported. */
   double batteryVoltage() const;
+
+  /* Main battery current, Amps: positive while charging, negative while
+     discharging. NAN when !isValid() or not reported. */
+  double batteryCurrent() const;
+
+  /* Aux input voltage, Volts - the starter battery when the device's aux
+     input is configured as "Starter battery". NAN when !isValid() or when
+     the aux input is in another mode. */
+  double auxVoltage() const;
+
+  /* State of charge, percent (0-100). NAN when !isValid() or not reported. */
+  double stateOfCharge() const;
+
+  /* Time remaining at the current draw, seconds. NAN when !isValid() or not
+     reported (Victron also reports it as unavailable while charging). */
+  double timeRemainingSeconds() const;
 
   /* Diagnostics. */
   uint32_t goodReadings() const { return _goodReadings; }
 
  private:
   static void onData(const VictronDevice* device);
+
+  // Return v if it is within [min, max], NAN otherwise.
+  static double inRange(double v, double min, double max);
 
   VictronBLE _victron;
   const char* _mac;
@@ -80,6 +116,10 @@ class VictronBleSensor : public Sensor {
   uint32_t _lastGoodMs;
   bool _hasGoodReading;
   double _batteryVoltageV;
+  double _batteryCurrentA;
+  double _auxVoltageV;
+  double _stateOfChargePct;
+  double _timeRemainingS;
   uint32_t _goodReadings;
 
   static VictronBleSensor* s_instance;

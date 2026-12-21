@@ -214,12 +214,25 @@ available here the way `DsSensor` uses one.
   `libraries/VictronBleSensor/examples/ReadSensor` doubles as a MAC-discovery
   tool: run it with the placeholder MAC first and watch Serial for
   `[VictronBLE] Unmonitored Victron: <mac>` to find the SmartShunt's real one.
-- Sent via `SetN2kDCBatStatus` (PGN 127508, 1500 ms default period, its own
-  `BatteryVoltageScheduler` and `VictronSid`), battery instance `0` — a
-  separate instance namespace from the `N2kts_*` temperature source
-  instances used elsewhere in the sketch, so it doesn't collide with them.
-  Current and temperature are left as `N2kDoubleNA` for now; `VictronBLE`
-  already decodes both for a battery monitor if a future change wants them.
+- Three messages, all sharing `VictronSid`, 1500 ms each (PGN default):
+  - PGN 127508 battery instance `0` = **house**: voltage + current
+    (`BatteryVoltageScheduler`). Temperature N/A.
+  - PGN 127508 battery instance `1` = **engine/starter**: voltage only, from
+    the SmartShunt's aux input (`EngineBatteryScheduler`). Requires the aux
+    input to be set to "Starter battery" in VictronConnect; in midpoint or
+    temperature mode `auxVoltage()` is NAN and this goes out as N/A.
+  - PGN 127506 DC instance `0` = **house**: SOC (whole %) and time remaining
+    (`BatteryDetailScheduler`); health, ripple and capacity N/A.
+  Battery/DC instances are a separate namespace from the `N2kts_*`
+  temperature source instances used elsewhere in the sketch. Same instance
+  number in 127506 and 127508 for the same battery, so displays pair them.
+- `VictronBLE` does not flag Victron's "not available" raw codes - it decodes
+  them as numbers (voltage 327.67 V, SOC 102.3 %, 65535 min). `VictronBleSensor`
+  range-checks each field on arrival and stores NAN instead; the sketch's
+  `n2kOrNA()` turns NAN into `N2kDoubleNA`.
+- `const bool VictronEnabled` in the sketch switches the whole sensor on/off
+  (setup, and the three schedulers); `victronBattery` must stay last in
+  `Sensors[]` for that to work.
 - Only one `VictronBleSensor` may exist at a time: `VictronBLE`'s callback is
   a plain function pointer with no user-data argument, so the wrapper routes
   it through a single static instance pointer. Monitoring a second Victron

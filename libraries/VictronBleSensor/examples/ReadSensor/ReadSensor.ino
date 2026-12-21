@@ -1,4 +1,4 @@
-// VictronBleSensor example - prints battery voltage once per second.
+// VictronBleSensor example - prints the battery readings once per second.
 //
 // Fill in MAC and HEX_KEY from the VictronConnect app (Settings > Product
 // info > Instant readout via Bluetooth > Encryption key) before this
@@ -32,7 +32,17 @@ void loop() {
     lastPrint = millis();
 
     if (sensor.isValid()) {
+      // Each value prints "nan" when the device doesn't report it.
+      Serial.print("house ");
       Serial.print(sensor.batteryVoltage(), 2);
+      Serial.print(" V  ");
+      Serial.print(sensor.batteryCurrent(), 2);
+      Serial.print(" A  SOC ");
+      Serial.print(sensor.stateOfCharge(), 1);
+      Serial.print(" %  time left ");
+      Serial.print(sensor.timeRemainingSeconds() / 60.0, 0);
+      Serial.print(" min  engine ");
+      Serial.print(sensor.auxVoltage(), 2);
       Serial.println(" V");
     } else {
       Serial.println("no valid reading yet");

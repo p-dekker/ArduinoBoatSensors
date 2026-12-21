@@ -1,0 +1,12 @@
+{
+	"folders": [
+		{
+			"path": "../../../../ArduinoMKRSensors"
+		},
+		{
+			"name": "VictronBLE",
+			"path": "../../../../../PlatformIO/Projects/VictronBLE"
+		}
+	],
+	"settings": {}
+}
