@@ -27,6 +27,11 @@ const unsigned long TransmitMessages[] PROGMEM = { 130316L, 130311L, 130314L, 12
 // compiled.
 const bool VictronEnabled = true;
 
+// true = bench test without a CAN bus: every message goes to Serial only (clear
+// text), the MCP2515 is never opened and nothing is sent on the bus.
+// Set back to false before installing on the boat.
+const bool N2kSerialOnly = false;
+
 // Define schedulers for messages. Define schedulers here disabled. Schedulers will be enabled
 // on OnN2kOpen so they will be synchronized with system.
 // We use own scheduler for each message so that each can have different offset and period.
@@ -160,10 +165,13 @@ void nmeaInit() {
 
   // If you also want to see all traffic on the bus use N2km_ListenAndNode instead of N2km_NodeOnly below
   NMEA2000.SetMode(tNMEA2000::N2km_NodeOnly, 22);
-  // dm_ClearText left off: the MCP2515 shield is physically wired (CS on D3 above), so we
-  // want the real CANOpen()/N2kCAN.begin() path to run rather than bypass it - debug mode
-  // skips chip init entirely, which left ParseMessages()'s receive-drain loop polling an
-  // uninitialized chip over SPI and hanging.
+  // Debug mode skips CANOpen() entirely and prints each sent message to the forward
+  // stream instead. Safe with the shield attached: ParseMessages() returns before
+  // reading frames in debug mode, and with N2k_CAN_INT_PIN set, Open()'s drain loop
+  // reads the (empty) RAM receive buffer, not the uninitialized chip.
+  if (N2kSerialOnly) {
+    NMEA2000.SetDebugMode(tNMEA2000::dm_ClearText);
+  }
   NMEA2000.EnableForward(true);  // Forward messages to USB (=Serial), see SetForwardStream above
   // Here we tell library, which PGNs we transmit
   NMEA2000.ExtendTransmitMessages(TransmitMessages);
@@ -187,6 +195,10 @@ void setup() {
   
   for (uint8_t i = 0; i < SensorCount; i++) {
     if (!Sensors[i]->setup()) {
+      // Index into Sensors[]: 0 = BMP280, 1 = DS18B20, 2 = Victron BLE.
+      Serial.print("setup() failed: sensor ");
+      Serial.println(i);
+      Serial.flush();
       ErrorLoop();
     }
   }
